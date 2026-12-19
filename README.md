@@ -10,7 +10,10 @@ permissions and traces) lives elsewhere. Small on purpose: ~190 lines you can re
 ## What it sends, and where
 - Only to the router address you configure, with `Authorization: Bearer <token>`.
 - Payload: `query` (the text), `conversation_id`, `device_id`, `device_name`, `area`, `language`.
-- Expects `{"output": "<answer>", "continue": true|false}`. `continue` (optional) says whether
+- Since v0.3.0 it calls `POST /ha/conversation/stream` and reads one JSON object per line:
+  `{"delta": "<piece>"}` while the answer is written (HA starts speaking after ~60 characters),
+  then `{"output": "<full answer>", "continue": true|false}`. (v0.1/v0.2 used `/ha/conversation`.)
+- Expects the final `{"output": "<answer>", "continue": true|false}`. `continue` (optional) says whether
   the speaker keeps listening for a follow-up without the wake word; without it HA decides
   (it listens on after a question). On any problem it says a friendly "sorry" instead.
 - It gives the router **no way to control Home Assistant** (no tools, no HA API).

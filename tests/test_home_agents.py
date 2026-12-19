@@ -66,7 +66,7 @@ async def test_messenger_passes_text_and_speaker_and_returns_answer(hass, aiocli
     device = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id, identifiers={("test", "pe1")}, name="Voice PE")
     dr.async_get(hass).async_update_device(device.id, area_id=area.id)
-    aioclient_mock.post(f"{URL}/ha/conversation", json={"output": "Because of sunlight."})
+    aioclient_mock.post(f"{URL}/ha/conversation/stream", json={"output": "Because of sunlight."})
 
     result = await conversation.async_converse(
         hass, "why is the sky blue", None, Context(), language="en",
@@ -76,7 +76,7 @@ async def test_messenger_passes_text_and_speaker_and_returns_answer(hass, aiocli
     assert result.continue_conversation is False   # no question mark, no router flag
     url, sent, headers = (aioclient_mock.mock_calls[0][1], aioclient_mock.mock_calls[0][2],
                           aioclient_mock.mock_calls[0][3])
-    assert str(url) == f"{URL}/ha/conversation"
+    assert str(url) == f"{URL}/ha/conversation/stream"
     assert headers["Authorization"] == f"Bearer {TOKEN}"
     assert sent["query"] == "why is the sky blue" and sent["conversation_id"]
     assert (sent["device_id"], sent["device_name"], sent["area"]) == (
@@ -87,7 +87,7 @@ async def test_messenger_passes_text_and_speaker_and_returns_answer(hass, aiocli
 async def test_router_decides_whether_speaker_keeps_listening(hass, aioclient_mock, flag, expected):
     entry = await _setup(hass)
     # The flag wins over HA's own rule ("keep listening after a question").
-    aioclient_mock.post(f"{URL}/ha/conversation",
+    aioclient_mock.post(f"{URL}/ha/conversation/stream",
                         json={"output": "Do you want another one?" if not flag else "Sure.",
                               "continue": flag})
     result = await conversation.async_converse(
@@ -95,9 +95,27 @@ async def test_router_decides_whether_speaker_keeps_listening(hass, aioclient_mo
     assert result.continue_conversation is expected
 
 
+async def test_streamed_answer_is_put_together_in_order(hass, aioclient_mock):
+    entry = await _setup(hass)
+    body = "\n".join([
+        '{"delta": "Mozart was "}', '{"delta": "a composer."}',
+        '{"output": "Mozart was a composer.", "continue": true}', ""])
+    aioclient_mock.post(f"{URL}/ha/conversation/stream", text=body)
+    result = await conversation.async_converse(
+        hass, "tell me about mozart", None, Context(), language="en", agent_id=entry.entry_id)
+    assert result.response.speech["plain"]["speech"] == "Mozart was a composer."
+    assert result.continue_conversation is True
+
+
+async def test_agent_says_it_can_stream(hass, aioclient_mock):
+    entry = await _setup(hass)
+    agent = conversation.async_get_agent(hass, entry.entry_id)
+    assert agent.supports_streaming is True
+
+
 async def test_router_down_gives_friendly_sorry(hass, aioclient_mock):
     entry = await _setup(hass)
-    aioclient_mock.post(f"{URL}/ha/conversation", exc=aiohttp.ClientConnectionError())
+    aioclient_mock.post(f"{URL}/ha/conversation/stream", exc=aiohttp.ClientConnectionError())
     result = await conversation.async_converse(
         hass, "hello", None, Context(), language="en", agent_id=entry.entry_id)
     assert result.response.speech["plain"]["speech"] == SORRY
@@ -105,7 +123,7 @@ async def test_router_down_gives_friendly_sorry(hass, aioclient_mock):
 
 async def test_router_bad_answer_gives_friendly_sorry(hass, aioclient_mock):
     entry = await _setup(hass)
-    aioclient_mock.post(f"{URL}/ha/conversation", status=500)
+    aioclient_mock.post(f"{URL}/ha/conversation/stream", status=500)
     result = await conversation.async_converse(
         hass, "hello", None, Context(), language="en", agent_id=entry.entry_id)
     assert result.response.speech["plain"]["speech"] == SORRY

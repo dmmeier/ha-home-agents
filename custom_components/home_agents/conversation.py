@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
+from collections.abc import AsyncGenerator
 from typing import Literal
 
 import aiohttp
@@ -16,7 +18,7 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from .const import CONF_TOKEN, CONF_URL, CONVERSATION_PATH, DOMAIN, SORRY, TIMEOUT_S
+from .const import CONF_TOKEN, CONF_URL, DOMAIN, SORRY, STREAM_PATH, TIMEOUT_S
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -34,6 +36,7 @@ class HomeAgentsConversationEntity(
 
     _attr_has_entity_name = True
     _attr_name = None
+    _attr_supports_streaming = True   # HA may start speaking before the answer is complete
 
     def __init__(self, entry: ConfigEntry) -> None:
         self.entry = entry
@@ -75,33 +78,53 @@ class HomeAgentsConversationEntity(
             "area": area,
             "language": user_input.language,
         }
-        reply = SORRY
-        keep_listening: bool | None = None   # None = HA decides (it listens on after a "?")
-        try:
-            async with async_get_clientsession(self.hass).post(
-                self.entry.data[CONF_URL] + CONVERSATION_PATH,
-                json=payload,
-                headers={"Authorization": f"Bearer {self.entry.data[CONF_TOKEN]}"},
-                timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
-            ) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    if isinstance(data, dict) and isinstance(data.get("output"), str):
-                        reply = data["output"]
-                        if isinstance(data.get("continue"), bool):
-                            keep_listening = data["continue"]
-                    else:
-                        _LOGGER.warning("Router answered without an 'output' text")
-                else:
-                    _LOGGER.warning("Router answered HTTP %s", response.status)
-        except (aiohttp.ClientError, TimeoutError) as err:
-            _LOGGER.warning("Could not reach the router: %s", err)
+        state: dict = {"spoken": False, "continue": None}
 
-        chat_log.async_add_assistant_content_without_tools(
-            conversation.AssistantContent(agent_id=user_input.agent_id, content=reply)
-        )
+        async def pieces() -> AsyncGenerator[conversation.AssistantContentDeltaDict]:
+            """The router's answer, piece by piece as it is written.
+
+            HA starts speaking once the first ~60 characters are in, instead of waiting for
+            the whole answer. Last line from the router: the full text + "continue".
+            """
+            yield {"role": "assistant"}
+            try:
+                async with async_get_clientsession(self.hass).post(
+                    self.entry.data[CONF_URL] + STREAM_PATH,
+                    json=payload,
+                    headers={"Authorization": f"Bearer {self.entry.data[CONF_TOKEN]}"},
+                    timeout=aiohttp.ClientTimeout(total=TIMEOUT_S),
+                ) as response:
+                    if response.status != 200:
+                        _LOGGER.warning("Router answered HTTP %s", response.status)
+                    else:
+                        async for raw in response.content:   # one JSON object per line
+                            try:
+                                data = json.loads(raw)
+                            except ValueError:
+                                continue
+                            if not isinstance(data, dict):
+                                continue
+                            if isinstance(data.get("delta"), str) and data["delta"]:
+                                state["spoken"] = True
+                                yield {"content": data["delta"]}
+                            elif isinstance(data.get("output"), str):
+                                if not state["spoken"] and data["output"]:
+                                    state["spoken"] = True        # answer came in one piece
+                                    yield {"content": data["output"]}
+                                if isinstance(data.get("continue"), bool):
+                                    state["continue"] = data["continue"]
+            except (aiohttp.ClientError, TimeoutError) as err:
+                _LOGGER.warning("Could not reach the router: %s", err)
+            if not state["spoken"]:
+                yield {"content": SORRY}
+
+        async for _content in chat_log.async_add_delta_content_stream(
+            user_input.agent_id, pieces()
+        ):
+            pass
+
         result = conversation.async_get_result_from_chat_log(user_input, chat_log)
-        if keep_listening is not None:
+        if state["continue"] is not None:
             # The router decides whether the speaker keeps listening for a follow-up.
-            result = dataclasses.replace(result, continue_conversation=keep_listening)
+            result = dataclasses.replace(result, continue_conversation=state["continue"])
         return result
