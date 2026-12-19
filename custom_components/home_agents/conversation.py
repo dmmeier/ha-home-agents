@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from typing import Literal
 
@@ -75,6 +76,7 @@ class HomeAgentsConversationEntity(
             "language": user_input.language,
         }
         reply = SORRY
+        keep_listening: bool | None = None   # None = HA decides (it listens on after a "?")
         try:
             async with async_get_clientsession(self.hass).post(
                 self.entry.data[CONF_URL] + CONVERSATION_PATH,
@@ -86,6 +88,8 @@ class HomeAgentsConversationEntity(
                     data = await response.json()
                     if isinstance(data, dict) and isinstance(data.get("output"), str):
                         reply = data["output"]
+                        if isinstance(data.get("continue"), bool):
+                            keep_listening = data["continue"]
                     else:
                         _LOGGER.warning("Router answered without an 'output' text")
                 else:
@@ -96,4 +100,8 @@ class HomeAgentsConversationEntity(
         chat_log.async_add_assistant_content_without_tools(
             conversation.AssistantContent(agent_id=user_input.agent_id, content=reply)
         )
-        return conversation.async_get_result_from_chat_log(user_input, chat_log)
+        result = conversation.async_get_result_from_chat_log(user_input, chat_log)
+        if keep_listening is not None:
+            # The router decides whether the speaker keeps listening for a follow-up.
+            result = dataclasses.replace(result, continue_conversation=keep_listening)
+        return result

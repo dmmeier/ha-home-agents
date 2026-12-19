@@ -10,7 +10,9 @@ permissions and traces) lives elsewhere. Small on purpose: ~190 lines you can re
 ## What it sends, and where
 - Only to the router address you configure, with `Authorization: Bearer <token>`.
 - Payload: `query` (the text), `conversation_id`, `device_id`, `device_name`, `area`, `language`.
-- Expects `{"output": "<answer>"}`. On any problem it says a friendly "sorry" instead.
+- Expects `{"output": "<answer>", "continue": true|false}`. `continue` (optional) says whether
+  the speaker keeps listening for a follow-up without the wake word; without it HA decides
+  (it listens on after a question). On any problem it says a friendly "sorry" instead.
 - It gives the router **no way to control Home Assistant** (no tools, no HA API).
 - It also offers `GET /ha/check` (with the token) so the setup form can verify the token.
 

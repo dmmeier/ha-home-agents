@@ -1,3 +1,4 @@
+import pytest
 """Run the messenger inside a real (test) Home Assistant, with a fake router."""
 
 import aiohttp
@@ -72,6 +73,7 @@ async def test_messenger_passes_text_and_speaker_and_returns_answer(hass, aiocli
         agent_id=entry.entry_id, device_id=device.id)
 
     assert result.response.speech["plain"]["speech"] == "Because of sunlight."
+    assert result.continue_conversation is False   # no question mark, no router flag
     url, sent, headers = (aioclient_mock.mock_calls[0][1], aioclient_mock.mock_calls[0][2],
                           aioclient_mock.mock_calls[0][3])
     assert str(url) == f"{URL}/ha/conversation"
@@ -79,6 +81,18 @@ async def test_messenger_passes_text_and_speaker_and_returns_answer(hass, aiocli
     assert sent["query"] == "why is the sky blue" and sent["conversation_id"]
     assert (sent["device_id"], sent["device_name"], sent["area"]) == (
         device.id, "Voice PE", "Kids room")
+
+
+@pytest.mark.parametrize(("flag", "expected"), [(True, True), (False, False)])
+async def test_router_decides_whether_speaker_keeps_listening(hass, aioclient_mock, flag, expected):
+    entry = await _setup(hass)
+    # The flag wins over HA's own rule ("keep listening after a question").
+    aioclient_mock.post(f"{URL}/ha/conversation",
+                        json={"output": "Do you want another one?" if not flag else "Sure.",
+                              "continue": flag})
+    result = await conversation.async_converse(
+        hass, "tell me a joke", None, Context(), language="en", agent_id=entry.entry_id)
+    assert result.continue_conversation is expected
 
 
 async def test_router_down_gives_friendly_sorry(hass, aioclient_mock):
